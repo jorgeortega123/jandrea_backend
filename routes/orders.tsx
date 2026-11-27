@@ -15,6 +15,11 @@ ordersRouter.get("/receipt/*", async (c) => {
   if (!key) {
     return c.json({ success: false, message: "Key no proporcionada" }, 400);
   }
+  // Ruta pública: solo comprobantes. El mismo bucket guarda los archivos de
+  // las cotizaciones (cotizaciones/…), que solo se descargan desde /leads.
+  if (!key.startsWith("receipts/")) {
+    return c.json({ success: false, message: "Imagen no encontrada" }, 404);
+  }
 
   const object = await c.env.RECEIPTS_BUCKET.get(key);
 

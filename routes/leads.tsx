@@ -24,11 +24,13 @@ import {
  * Solicitudes de cotización (leads).
  *
  *   POST   /leads                      público: crea la solicitud y envía los dos correos (cliente y equipo)
+ *   POST   /leads/cotizacion           público: formulario /cotizar (multipart, con archivos → R2)
  *   GET    /leads                      admin: listado paginado (estado, tipo, q)
  *   GET    /leads/auth                 admin: valida la clave (login de /leads y /admin)
  *   GET    /leads/:id                  admin: detalle
  *   PATCH  /leads/:id                  admin: cambiar estado
- *   DELETE /leads/:id                  admin: eliminar (spam)
+ *   GET    /leads/:id/adjuntos/:n      admin: descargar un archivo de una cotización
+ *   DELETE /leads/:id                  admin: eliminar (spam), con sus archivos
  *   POST   /leads/:id/reenviar-correo  admin: reenviar a quien aún no lo recibió
  *
  * Admin = `Authorization: Bearer <LEADS_ADMIN_KEY>` (secreto del Worker).
@@ -36,7 +38,7 @@ import {
  */
 const leadsRouter = new Hono<{ Bindings: Bindings }>();
 
-export const LEAD_TIPOS = ["BASICA", "COMPLETA"] as const;
+export const LEAD_TIPOS = ["BASICA", "COMPLETA", "COTIZACION"] as const;
 export const LEAD_ESTADOS = [
   "NUEVO",
   "CONTACTADO",
@@ -60,6 +62,36 @@ const IMAGE_HOSTS = new Set([
   "jandrea-backend.llampukaq.workers.dev",
   "images.llampukaq.com",
 ]);
+
+// Formulario /cotizar. Mismas reglas en jandrea/components/Cotizacion/CotizarForm.tsx.
+export const LINEAS = ["CORTE_LASER", "VELAS", "CERAMICAS", "OTROS"] as const;
+export const CANALES = ["WHATSAPP", "CORREO"] as const;
+const MAX_ARCHIVOS = 5;
+const MB = 1024 * 1024;
+const MAX_ARCHIVO = 10 * MB;
+const MAX_TOTAL = 30 * MB;
+const EXTENSIONES: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  heic: "image/heic",
+  gif: "image/gif",
+  pdf: "application/pdf",
+  svg: "image/svg+xml",
+  ai: "application/postscript",
+  eps: "application/postscript",
+  dxf: "image/vnd.dxf",
+  cdr: "application/vnd.corel-draw",
+};
+
+/** Archivo de una cotización guardado en R2 (RECEIPTS_BUCKET, prefijo cotizaciones/). */
+export interface Adjunto {
+  key: string;
+  name: string;
+  size: number;
+  type: string;
+}
 
 // ─── Auth admin ──────────────────────────────────────────────────────────────
 
@@ -185,6 +217,133 @@ function parseLead(body: any): Parsed {
   };
 }
 
+type ParsedCotizacion =
+  | {
+      ok: true;
+      data: {
+        nombre: string;
+        email: string;
+        telefono: string;
+        notas: string;
+        lineas: (typeof LINEAS)[number][];
+        lineaOtra: string | null;
+        canal: (typeof CANALES)[number];
+      };
+      archivos: File[];
+    }
+  | { ok: false; message: string; field?: string; status?: 400 | 413 };
+
+const extension = (name: string) => name.split(".").pop()?.toLowerCase() ?? "";
+
+/** Nombre de archivo apto para guardar y para Content-Disposition. */
+const nombreSeguro = (name: string) =>
+  name
+    .replace(/[\u0000-\u001f\u007f"\\/]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(-120) || "archivo";
+
+function parseCotizacion(form: FormData): ParsedCotizacion {
+  const get = (k: string, max: number) => str(form.get(k), max);
+  const nombre = get("razonSocial", 160);
+  const email = get("email", 160).toLowerCase();
+  const telefono = get("telefono", 30);
+  const notas = get("detalles", 3000);
+  const lineaOtra = get("lineaOtra", 120);
+  const canal = get("canal", 20);
+  const lineas = [...new Set(form.getAll("lineas").map((v) => str(v, 20)))].filter(
+    (l): l is (typeof LINEAS)[number] => (LINEAS as readonly string[]).includes(l)
+  );
+
+  if (nombre.length < 2) {
+    return { ok: false, field: "razonSocial", message: "Ingresa la razón social o tu nombre" };
+  }
+  const phoneDigits = telefono.replace(/\D/g, "");
+  if (phoneDigits.length < 7 || phoneDigits.length > 15) {
+    return { ok: false, field: "telefono", message: "Ingresa un número de teléfono válido" };
+  }
+  if (!email) return { ok: false, field: "email", message: "Ingresa tu correo electrónico" };
+  if (!EMAIL_RE.test(email)) {
+    return { ok: false, field: "email", message: "El correo electrónico no es válido" };
+  }
+  if (!lineas.length) return { ok: false, field: "lineas", message: "Elige al menos una línea de interés" };
+  if (lineas.includes("OTROS") && lineaOtra.length < 2) {
+    return { ok: false, field: "lineaOtra", message: "Cuéntanos qué otra línea te interesa" };
+  }
+  if (notas.length < 10) {
+    return { ok: false, field: "detalles", message: "Cuéntanos un poco más de tu proyecto" };
+  }
+  if (!(CANALES as readonly string[]).includes(canal)) {
+    return { ok: false, field: "canal", message: "Elige cómo quieres recibir tu cotización" };
+  }
+
+  const archivos = form
+    .getAll("archivos")
+    .filter((f): f is File => typeof f === "object" && f !== null && "arrayBuffer" in f && f.size > 0);
+  if (archivos.length > MAX_ARCHIVOS) {
+    return { ok: false, field: "archivos", message: `Máximo ${MAX_ARCHIVOS} archivos` };
+  }
+  let total = 0;
+  for (const f of archivos) {
+    if (!EXTENSIONES[extension(f.name)]) {
+      return { ok: false, field: "archivos", message: `${nombreSeguro(f.name)}: formato no permitido` };
+    }
+    if (f.size > MAX_ARCHIVO) {
+      return { ok: false, field: "archivos", status: 413, message: `${nombreSeguro(f.name)}: pesa más de 10 MB` };
+    }
+    total += f.size;
+  }
+  if (total > MAX_TOTAL) {
+    return { ok: false, field: "archivos", status: 413, message: "Entre todos los archivos no pueden pasar de 30 MB" };
+  }
+
+  return {
+    ok: true,
+    data: {
+      nombre,
+      email,
+      telefono,
+      notas,
+      lineas,
+      lineaOtra: lineas.includes("OTROS") ? lineaOtra : null,
+      canal: canal as (typeof CANALES)[number],
+    },
+    archivos,
+  };
+}
+
+const parseAdjuntos = (json: string | null): Adjunto[] => {
+  if (!json) return [];
+  try {
+    const v = JSON.parse(json);
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
+
+const parseLineas = (json: string | null): string[] | null => {
+  if (!json) return null;
+  try {
+    const v = JSON.parse(json);
+    return Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Demasiadas solicitudes seguidas desde la misma IP (vale para proformas y cotizaciones). */
+async function excedeLimite(prisma: any, ip: string | null) {
+  if (!ip) return false;
+  const recent = await prisma.lead.count({
+    where: { ip, createdAt: { gte: new Date(Date.now() - RATE_WINDOW_MS) } },
+  });
+  return recent >= RATE_MAX;
+}
+
+const LIMITE_MSG =
+  "Has enviado varias solicitudes seguidas. Intenta en unos minutos o escríbenos por WhatsApp.";
+
 const parseItems = (json: string): LeadItem[] => {
   try {
     const v = JSON.parse(json);
@@ -194,10 +353,24 @@ const parseItems = (json: string): LeadItem[] => {
   }
 };
 
-const serialize = <T extends { items: string; emailEntregas: string | null }>(lead: T) => ({
+const serialize = <
+  T extends {
+    items: string;
+    emailEntregas: string | null;
+    lineas: string | null;
+    adjuntos: string | null;
+  }
+>(
+  lead: T
+) => ({
   ...lead,
   items: parseItems(lead.items),
   emailEntregas: parseEntregas(lead.emailEntregas),
+  lineas: parseLineas(lead.lineas),
+  // La clave de R2 no sale del backend: se descarga por posición.
+  adjuntos: lead.adjuntos
+    ? parseAdjuntos(lead.adjuntos).map(({ name, size, type }) => ({ name, size, type }))
+    : null,
 });
 
 /**
@@ -316,19 +489,8 @@ leadsRouter.post("/", async (c) => {
 
     const prisma = await prismaClients.fetch(c.env.DB);
     const ip = c.req.header("cf-connecting-ip") || null;
-    if (ip) {
-      const recent = await prisma.lead.count({
-        where: { ip, createdAt: { gte: new Date(Date.now() - RATE_WINDOW_MS) } },
-      });
-      if (recent >= RATE_MAX) {
-        return c.json(
-          {
-            success: false,
-            message: "Has enviado varias solicitudes seguidas. Intenta en unos minutos o escríbenos por WhatsApp.",
-          },
-          429
-        );
-      }
+    if (await excedeLimite(prisma, ip)) {
+      return c.json({ success: false, message: LIMITE_MSG }, 429);
     }
 
     // El título y el enlace salen de la base de datos (no del cliente) cuando
@@ -370,6 +532,73 @@ leadsRouter.post("/", async (c) => {
     return c.json({ success: true, id: lead.id }, 201);
   } catch (error: any) {
     console.error("[Create Lead Error]", error);
+    return c.json(
+      { success: false, message: "No pudimos registrar tu solicitud. Intenta de nuevo." },
+      500
+    );
+  }
+});
+
+// Formulario /cotizar: multipart con los datos y hasta 5 archivos.
+leadsRouter.post("/cotizacion", async (c) => {
+  const subidos: string[] = [];
+  try {
+    const form = await c.req.formData().catch(() => null);
+    if (!form) return c.json({ success: false, message: "Solicitud inválida" }, 400);
+
+    // Honeypot: campo oculto que solo rellenan los bots.
+    if (str(form.get("website"), 200)) return c.json({ success: true, id: null });
+
+    const parsed = parseCotizacion(form);
+    if (!parsed.ok) {
+      return c.json(
+        { success: false, message: parsed.message, field: parsed.field },
+        parsed.status ?? 400
+      );
+    }
+
+    const prisma = await prismaClients.fetch(c.env.DB);
+    const ip = c.req.header("cf-connecting-ip") || null;
+    if (await excedeLimite(prisma, ip)) {
+      return c.json({ success: false, message: LIMITE_MSG }, 429);
+    }
+
+    // Bucket privado: /api/orders/receipt/ solo sirve el prefijo receipts/.
+    const mes = new Date().toISOString().slice(0, 7);
+    const adjuntos: Adjunto[] = [];
+    for (const f of parsed.archivos) {
+      const ext = extension(f.name);
+      const key = `cotizaciones/${mes}/${crypto.randomUUID()}.${ext}`;
+      await c.env.RECEIPTS_BUCKET.put(key, f.stream(), {
+        httpMetadata: { contentType: EXTENSIONES[ext] },
+      });
+      subidos.push(key);
+      adjuntos.push({ key, name: nombreSeguro(f.name), size: f.size, type: EXTENSIONES[ext] });
+    }
+
+    const { lineas, ...datos } = parsed.data;
+    const lead = await prisma.lead.create({
+      data: {
+        ...datos,
+        tipo: "COTIZACION",
+        lineas: JSON.stringify(lineas),
+        adjuntos: adjuntos.length ? JSON.stringify(adjuntos) : null,
+        items: "[]",
+        totalItems: 0,
+        ip,
+      },
+    });
+
+    c.executionCtx.waitUntil(
+      notifyAndRecord(c.env, lead.id).catch((e) => console.error("[Lead Notify Error]", lead.id, e))
+    );
+
+    return c.json({ success: true, id: lead.id }, 201);
+  } catch (error: any) {
+    console.error("[Create Cotizacion Error]", error);
+    if (subidos.length) {
+      await c.env.RECEIPTS_BUCKET.delete(subidos).catch(() => {});
+    }
     return c.json(
       { success: false, message: "No pudimos registrar tu solicitud. Intenta de nuevo." },
       500
@@ -438,6 +667,34 @@ leadsRouter.get("/:id", requireAdmin, async (c) => {
   return c.json({ success: true, seguimiento, lead: serialize(rows[0]) });
 });
 
+// Descarga siempre como archivo (nunca se muestra en línea: un SVG o PDF del
+// público no debe ejecutarse en el origen de la API).
+leadsRouter.get("/:id/adjuntos/:n", requireAdmin, async (c) => {
+  const prisma = await prismaClients.fetch(c.env.DB);
+  const lead = await prisma.lead.findUnique({
+    where: { id: c.req.param("id") },
+    select: { adjuntos: true },
+  });
+  const adjunto = parseAdjuntos(lead?.adjuntos ?? null)[Number(c.req.param("n"))];
+  if (!adjunto) return c.json({ success: false, message: "Archivo no encontrado" }, 404);
+  const obj = await c.env.RECEIPTS_BUCKET.get(adjunto.key);
+  if (!obj) return c.json({ success: false, message: "Archivo no encontrado" }, 404);
+
+  const ascii = adjunto.name.replace(/[^\x20-\x7e]/g, "_");
+  return new Response(obj.body, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(adjunto.name).replace(
+        /['()*]/g,
+        (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+      )}`,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox",
+      "Cache-Control": "private, no-store",
+    },
+  });
+});
+
 leadsRouter.patch("/:id", requireAdmin, async (c) => {
   try {
     const { estado } = await c.req.json().catch(() => ({}));
@@ -462,7 +719,9 @@ leadsRouter.patch("/:id", requireAdmin, async (c) => {
 leadsRouter.delete("/:id", requireAdmin, async (c) => {
   try {
     const prisma = await prismaClients.fetch(c.env.DB);
-    await prisma.lead.delete({ where: { id: c.req.param("id") } });
+    const lead = await prisma.lead.delete({ where: { id: c.req.param("id") } });
+    const keys = parseAdjuntos(lead.adjuntos).map((a) => a.key);
+    if (keys.length) await c.env.RECEIPTS_BUCKET.delete(keys).catch(() => {});
     return c.json({ success: true });
   } catch (error: any) {
     if (error?.code === "P2025") {

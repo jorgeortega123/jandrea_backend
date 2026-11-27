@@ -318,6 +318,7 @@ model OrderItem {
 model Lead {
   id          String   @id @default(cuid())
   /// BASICA (nombre, correo, teléfono) | COMPLETA (+ cédula/RUC y dirección)
+  /// | COTIZACION (formulario /cotizar: nombre = razón social, notas = detalles, sin items)
   tipo        String   @default("BASICA")
   nombre      String
   email       String?
@@ -329,6 +330,15 @@ model Lead {
   /// [{ productoId, identificador, title, variantIndex, variantLabel, quantity, notes, imageSrc, url }]
   items       String
   totalItems  Int      @default(0)
+  /// Solo COTIZACION. JSON con las líneas de interés: ["CORTE_LASER","VELAS","CERAMICAS","OTROS"]
+  lineas      String?
+  /// Solo COTIZACION: texto de "Otros"
+  lineaOtra   String?
+  /// Solo COTIZACION: medio para enviar la cotización, WHATSAPP | CORREO
+  canal       String?
+  /// Solo COTIZACION. JSON [{ key, name, size, type }]; los archivos están en
+  /// RECEIPTS_BUCKET bajo cotizaciones/ y solo se descargan con la clave del panel
+  adjuntos    String?
   /// NUEVO | CONTACTADO | COTIZADO | CERRADO | DESCARTADO
   estado      String   @default("NUEVO")
   /// Resumen de los correos de la solicitud: PENDIENTE | EN_COLA | ENTREGADO | PARCIAL | ERROR

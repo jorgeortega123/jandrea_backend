@@ -25,7 +25,46 @@ export interface LeadForEmail {
   notas: string | null;
   totalItems: number;
   createdAt: Date;
+  /** Solo COTIZACION (JSON tal como está en la tabla). */
+  lineas?: string | null;
+  lineaOtra?: string | null;
+  canal?: string | null;
+  adjuntos?: string | null;
 }
+
+// ─── Cotización (/cotizar) ──────────────────────────────────────────────────
+
+export const LINEA_LABEL: Record<string, string> = {
+  CORTE_LASER: "Corte láser",
+  VELAS: "Velas personalizadas",
+  CERAMICAS: "Cerámicas",
+  OTROS: "Otros",
+};
+export const CANAL_LABEL: Record<string, string> = {
+  WHATSAPP: "WhatsApp",
+  CORREO: "Correo electrónico",
+};
+
+const jsonArray = (v: string | null | undefined): any[] => {
+  if (!v) return [];
+  try {
+    const a = JSON.parse(v);
+    return Array.isArray(a) ? a : [];
+  } catch {
+    return [];
+  }
+};
+
+/** Solo etiquetas conocidas: lo que se muestra al cliente no lleva texto libre. */
+const lineasDe = (lead: LeadForEmail) =>
+  jsonArray(lead.lineas)
+    .map((k) => LINEA_LABEL[k])
+    .filter(Boolean) as string[];
+
+const pesoArchivo = (bytes: number) =>
+  bytes >= 1024 * 1024
+    ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
+    : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
 export const STORE_URL = "https://jandrea.art";
 
@@ -286,6 +325,152 @@ function buildClienteText(lead: LeadForEmail, items: LeadItem[]) {
   ].join("\n");
 }
 
+// ─── Correos de cotización (/cotizar) ───────────────────────────────────────
+
+const shell = (title: string, body: string) => `<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title></head>
+<body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:24px 12px">
+<tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden">
+${body}
+</table>
+</td></tr>
+</table>
+</body></html>`;
+
+function buildCotizacionHtml(lead: LeadForEmail) {
+  const link = leadAdminUrl(lead.id);
+  const canal = CANAL_LABEL[lead.canal ?? ""] ?? null;
+  const lineas = lineasDe(lead).map((l) =>
+    l === "Otros" && lead.lineaOtra ? `Otros: ${lead.lineaOtra}` : l
+  );
+  const adjuntos = jsonArray(lead.adjuntos);
+  const row = (label: string, value: string | null, html?: string) =>
+    value
+      ? `<tr><td style="padding:6px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top">${label}</td><td style="padding:6px 0;color:#18181b;font-size:14px">${html ?? esc(value)}</td></tr>`
+      : "";
+  return shell(
+    "Nueva solicitud de cotización",
+    `<tr><td style="padding:24px 28px 8px">
+    <div style="font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#e04f45">Jandrea Art · Nueva solicitud de cotización</div>
+    <h1 style="margin:8px 0 4px;font-size:22px;line-height:1.3;color:#18181b">${esc(lead.nombre)} solicita una cotización</h1>
+    <div style="font-size:13px;color:#71717a">${esc(fechaEc(lead.createdAt))}${lineas.length ? ` · ${esc(lineas.join(", "))}` : ""}</div>
+  </td></tr>
+  <tr><td style="padding:16px 28px 4px">
+    <a href="${esc(link)}" style="display:inline-block;background:#18181b;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:12px 20px;border-radius:10px">Ver solicitud en /leads</a>
+    <a href="${esc(whatsappLink(lead.telefono, `Hola, te escribimos de Jandrea Art por tu solicitud de cotización.`))}" style="display:inline-block;margin-left:8px;background:#ecfdf5;color:#047857;text-decoration:none;font-weight:600;font-size:14px;padding:12px 16px;border-radius:10px">WhatsApp</a>
+  </td></tr>
+  <tr><td style="padding:16px 28px 0">
+    <h2 style="margin:0 0 4px;font-size:15px;color:#18181b">Datos del cliente</h2>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+      ${row("Razón social", lead.nombre)}
+      ${row("Correo", lead.email, lead.email ? `<a href="mailto:${esc(lead.email)}" style="color:#2563eb">${esc(lead.email)}</a>` : undefined)}
+      ${row("Teléfono", lead.telefono, `<a href="tel:${esc(lead.telefono.replace(/[^\d+]/g, ""))}" style="color:#2563eb">${esc(lead.telefono)}</a>`)}
+      ${row("Enviar cotización por", canal, canal ? `<b>${esc(canal)}</b>` : undefined)}
+      ${row("Línea de interés", lineas.length ? lineas.join(", ") : null)}
+    </table>
+  </td></tr>
+  <tr><td style="padding:20px 28px 0">
+    <h2 style="margin:0 0 8px;font-size:15px;color:#18181b">Detalles del proyecto</h2>
+    <div style="padding:12px 14px;background:#fafafa;border-left:3px solid #f97066;color:#3f3f46;font-size:14px;line-height:1.55">${nl2br(lead.notas ?? "")}</div>
+  </td></tr>
+  ${
+    adjuntos.length
+      ? `<tr><td style="padding:20px 28px 0">
+    <h2 style="margin:0 0 6px;font-size:15px;color:#18181b">Archivos adjuntos (${adjuntos.length})</h2>
+    <ul style="margin:0;padding:0 0 0 18px;color:#3f3f46;font-size:14px;line-height:1.7">${adjuntos
+      .map((a) => `<li>${esc(a.name)} <span style="color:#a1a1aa">· ${esc(pesoArchivo(Number(a.size) || 0))}</span></li>`)
+      .join("")}</ul>
+    <p style="margin:6px 0 0;font-size:13px;color:#71717a">Se descargan desde el panel /leads.</p>
+  </td></tr>`
+      : ""
+  }
+  <tr><td style="padding:24px 28px 24px;font-size:12px;color:#a1a1aa;border-top:1px solid #f4f4f5">
+    Solicitud ${esc(lead.id)} · <a href="${esc(link)}" style="color:#a1a1aa">${esc(link)}</a>
+  </td></tr>`
+  );
+}
+
+function buildCotizacionText(lead: LeadForEmail) {
+  const canal = CANAL_LABEL[lead.canal ?? ""];
+  const lineas = lineasDe(lead).map((l) =>
+    l === "Otros" && lead.lineaOtra ? `Otros: ${lead.lineaOtra}` : l
+  );
+  const adjuntos = jsonArray(lead.adjuntos);
+  return [
+    "NUEVA SOLICITUD DE COTIZACIÓN",
+    fechaEc(lead.createdAt),
+    "",
+    `Ver en el panel: ${leadAdminUrl(lead.id)}`,
+    "",
+    "DATOS DEL CLIENTE",
+    `Razón social: ${lead.nombre}`,
+    ...(lead.email ? [`Correo: ${lead.email}`] : []),
+    `Teléfono: ${lead.telefono}`,
+    ...(canal ? [`Enviar cotización por: ${canal}`] : []),
+    ...(lineas.length ? [`Línea de interés: ${lineas.join(", ")}`] : []),
+    "",
+    "DETALLES DEL PROYECTO",
+    lead.notas ?? "",
+    ...(adjuntos.length
+      ? ["", `ARCHIVOS ADJUNTOS (${adjuntos.length}, se descargan desde el panel)`, ...adjuntos.map((a) => `- ${a.name}`)]
+      : []),
+  ].join("\n");
+}
+
+// En las cotizaciones `nombre` es la razón social ("Empresa X S.A."): no se
+// saluda con su primera palabra.
+function buildCotizacionClienteHtml(lead: LeadForEmail) {
+  const ref = referenciaLead(lead.id);
+  const porCorreo = lead.canal === "CORREO";
+  const lineas = lineasDe(lead);
+  const whatsapp = whatsappLink(
+    WHATSAPP_JANDREA,
+    `Hola, tengo una consulta sobre mi solicitud de cotización N.º ${ref}`
+  );
+  return shell(
+    "Recibimos tu solicitud de cotización",
+    `<tr><td style="padding:28px 28px 4px">
+    <div style="font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#e04f45">Jandrea Art</div>
+    <h1 style="margin:8px 0 8px;font-size:22px;line-height:1.3;color:#18181b">Recibimos tu solicitud de cotización</h1>
+    <p style="margin:0;font-size:15px;line-height:1.55;color:#3f3f46">Nuestro equipo la está revisando y te enviará la cotización ${porCorreo ? "a este correo" : "por WhatsApp"} en menos de 24 horas.</p>
+  </td></tr>
+  <tr><td style="padding:16px 28px 0">
+    <div style="display:inline-block;background:#f4f4f5;border-radius:8px;padding:8px 12px;font-size:13px;color:#3f3f46">N.º de solicitud: <b style="font-family:ui-monospace,Menlo,Consolas,monospace;color:#18181b">${esc(ref)}</b></div>
+  </td></tr>
+  ${
+    lineas.length
+      ? `<tr><td style="padding:16px 28px 0;font-size:14px;color:#3f3f46">Línea de interés: <b style="color:#18181b">${esc(lineas.join(", "))}</b></td></tr>`
+      : ""
+  }
+  <tr><td style="padding:24px 28px 8px">
+    <a href="${esc(whatsapp)}" style="display:inline-block;background:#18181b;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:12px 20px;border-radius:10px">Escríbenos por WhatsApp</a>
+  </td></tr>
+  <tr><td style="padding:16px 28px 24px;font-size:12px;line-height:1.5;color:#a1a1aa">
+    Recibiste este correo porque se solicitó una cotización con esta dirección en jandrea.art. Si no fuiste tú, puedes ignorarlo.
+  </td></tr>`
+  );
+}
+
+function buildCotizacionClienteText(lead: LeadForEmail) {
+  const lineas = lineasDe(lead);
+  return [
+    "Recibimos tu solicitud de cotización.",
+    "",
+    `Nuestro equipo la está revisando y te enviará la cotización ${
+      lead.canal === "CORREO" ? "a este correo" : "por WhatsApp"
+    } en menos de 24 horas.`,
+    "",
+    `N.º de solicitud: ${referenciaLead(lead.id)}`,
+    ...(lineas.length ? [`Línea de interés: ${lineas.join(", ")}`] : []),
+    "",
+    "¿Dudas? Escríbenos por WhatsApp: +593 98 638 7530",
+    "",
+    "Recibiste este correo porque se solicitó una cotización con esta dirección en jandrea.art. Si no fuiste tú, puedes ignorarlo.",
+  ].join("\n");
+}
+
 // ─── Envío ───────────────────────────────────────────────────────────────────
 
 export const notifyRecipients = (env: Bindings) => {
@@ -336,20 +521,31 @@ export async function sendLeadEmails(
     email: (env.EMAIL_FROM || DEFAULT_FROM).trim(),
     name: "Jandrea Art",
   };
+  const cotizacion = lead.tipo === "COTIZACION";
   const equipo = {
-    subject: `Nueva solicitud de proforma: ${lead.nombre} · ${items.length} ${
-      items.length === 1 ? "producto" : "productos"
-    }`,
-    html: buildHtml(lead, items),
-    text: buildText(lead, items),
+    subject: cotizacion
+      ? `Nueva solicitud de cotización: ${lead.nombre}${
+          lineasDe(lead).length ? ` · ${lineasDe(lead).join(", ")}` : ""
+        }`
+      : `Nueva solicitud de proforma: ${lead.nombre} · ${items.length} ${
+          items.length === 1 ? "producto" : "productos"
+        }`,
+    html: cotizacion ? buildCotizacionHtml(lead) : buildHtml(lead, items),
+    text: cotizacion ? buildCotizacionText(lead) : buildText(lead, items),
     // Responder a este correo = responder al cliente.
     ...(lead.email ? { replyTo: { email: lead.email, name: lead.nombre } } : {}),
   };
-  const cliente = {
-    subject: "Recibimos tu solicitud de proforma · Jandrea Art",
-    html: buildClienteHtml(lead, items),
-    text: buildClienteText(lead, items),
-  };
+  const cliente = cotizacion
+    ? {
+        subject: "Recibimos tu solicitud de cotización · Jandrea Art",
+        html: buildCotizacionClienteHtml(lead),
+        text: buildCotizacionClienteText(lead),
+      }
+    : {
+        subject: "Recibimos tu solicitud de proforma · Jandrea Art",
+        html: buildClienteHtml(lead, items),
+        text: buildClienteText(lead, items),
+      };
 
   const results = await Promise.allSettled(
     destinos.map((d) =>
