@@ -356,3 +356,28 @@ model Lead {
   @@index([createdAt])
   @@index([ip, createdAt])
 }
+
+/// Banners del carrusel de la home (/admin → "Gestión de banners").
+/// La ruta routes/banners.tsx usa D1 directamente (sin Prisma) y guarda las
+/// fechas como texto ISO 8601. Tabla: migrations/migrationDb49new.sql
+model Banner {
+  id          String    @id @default(cuid())
+  /// Nombre interno (solo se ve en el panel)
+  title       String?
+  /// Texto alternativo de la imagen (accesibilidad y SEO)
+  alt         String
+  /// Imagen de escritorio, 2060×545; también se usa en celular si no hay imageMobile
+  image       String
+  imageMobile String?
+  /// Ruta interna ("/catalogo") o URL https; null = sin enlace
+  link        String?
+  position    Int       @default(0)
+  isActive    Boolean   @default(true)
+  /// Ventana opcional de publicación
+  startsAt    DateTime?
+  endsAt      DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([isActive, position])
+}

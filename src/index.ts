@@ -20,6 +20,7 @@ import userRouter from "../routes/user";
 import ordersRouter from "../routes/orders";
 import searchRouter from "../routes/search";
 import leadsRouter from "../routes/leads";
+import bannersRouter from "../routes/banners";
 
 const app = new Hono<{ Bindings: Bindings }>();
 
@@ -85,5 +86,6 @@ app.route("/api/user", userRouter);
 app.route("/api/orders", ordersRouter);
 app.route("/search", searchRouter);
 app.route("/leads", leadsRouter);
+app.route("/banners", bannersRouter);
 
 export default app;
