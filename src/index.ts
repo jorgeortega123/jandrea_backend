@@ -21,6 +21,12 @@ import ordersRouter from "../routes/orders";
 import searchRouter from "../routes/search";
 import leadsRouter from "../routes/leads";
 import bannersRouter from "../routes/banners";
+import articlesRouter from "../routes/articles";
+import blogPhotosRouter from "../routes/blogPhotos";
+import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
+import { handleMcp } from "./mcp/server";
+import { authorizeGet, authorizePost } from "./mcp/authorize";
+import { sameSecret } from "./lib/adminAuth";
 
 const app = new Hono<{ Bindings: Bindings }>();
 
@@ -87,5 +93,52 @@ app.route("/api/orders", ordersRouter);
 app.route("/search", searchRouter);
 app.route("/leads", leadsRouter);
 app.route("/banners", bannersRouter);
+app.route("/articles", articlesRouter);
+app.route("/blog-photos", blogPhotosRouter);
 
-export default app;
+// ─── Conector de Claude (MCP) para el blog ───────────────────────────────────
+// Página de autorización (OAuth). Las rutas /oauth/*, /.well-known/* y /mcp las
+// atiende OAuthProvider antes de llegar a Hono.
+app.get("/authorize", authorizeGet);
+app.post("/authorize", authorizePost);
+
+/**
+ * OAuthProvider envuelve toda la API: atiende el registro de clientes, los
+ * tokens y los metadatos OAuth, exige un token válido en /mcp y deja pasar todo
+ * lo demás a Hono sin cambios. La URL pública sale de PUBLIC_API_URL (en local,
+ * http://localhost:8799); en producción es https://api.jandrea.art.
+ */
+function createProvider(base: string) {
+  const resource = `${base}/mcp`;
+  return new OAuthProvider<Bindings>({
+    apiRoute: "/mcp",
+    apiHandler: { fetch: (request: Request, env: Bindings) => handleMcp(request, env) },
+    defaultHandler: { fetch: (request: Request, env: Bindings, ctx: ExecutionContext) => app.fetch(request, env, ctx) },
+    authorizeEndpoint: "/authorize",
+    tokenEndpoint: "/oauth/token",
+    clientRegistrationEndpoint: "/oauth/register",
+    scopesSupported: ["blog", "offline_access"],
+    requiredScopes: ["blog"],
+    resourceMetadata: { resource, resource_name: "Blog de Jandrea Art" },
+    accessTokenTTL: 3600,
+    refreshTokenTTL: 90 * 24 * 3600,
+    refreshTokenIdleTTL: 30 * 24 * 3600,
+    // Para pruebas y clientes sin OAuth (Claude Code, curl): la clave de admin
+    // como token Bearer. Nunca se registra ni se devuelve.
+    resolveExternalToken: async ({ token, env }) => {
+      const expected = env.LEADS_ADMIN_KEY;
+      if (!expected || !token || !(await sameSecret(token, expected))) return null;
+      return { props: { role: "admin", via: "clave" }, audience: resource };
+    },
+  });
+}
+
+let provider: { base: string; instance: OAuthProvider<Bindings> } | null = null;
+
+export default {
+  fetch(request: Request, env: Bindings, ctx: ExecutionContext) {
+    const base = (env.PUBLIC_API_URL || "https://api.jandrea.art").replace(/\/+$/, "");
+    if (!provider || provider.base !== base) provider = { base, instance: createProvider(base) };
+    return provider.instance.fetch(request, env, ctx);
+  },
+};

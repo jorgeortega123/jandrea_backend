@@ -39,4 +39,12 @@ export type Bindings = {
   CF_ZONE_ID?: string;
   /** Token de API con Analytics Read (`wrangler secret put CF_ANALYTICS_TOKEN`). */
   CF_ANALYTICS_TOKEN?: string;
+  /** Sesiones del conector de Claude (OAuth): clientes, códigos y tokens (solo hashes). */
+  OAUTH_KV: KVNamespace;
+  /** Deploy hook de Cloudflare Pages (secreto): build nuevo de jandrea.art al publicar en el blog. */
+  PAGES_DEPLOY_HOOK_URL?: string;
+  /** Origen público de esta API (por defecto https://api.jandrea.art; en local http://localhost:8799). */
+  PUBLIC_API_URL?: string;
+  /** Origen del sitio (por defecto https://jandrea.art): enlaces de vista previa del blog. */
+  SITE_URL?: string;
 };

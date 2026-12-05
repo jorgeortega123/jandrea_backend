@@ -24,12 +24,13 @@
     "EMAIL_FROM": "contacto@jandrea.art",
     "CF_ZONE_ID": "e67a9fbe75fa39c924bd400d6fe4aee7"
   },
-  // "kv_namespaces": [
-  //   {
-  //     "binding": "MY_KV_NAMESPACE",
-  //     "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-  //   }
-  // ],
+  // Sesiones OAuth del conector de Claude para el blog (src/mcp, src/index.ts).
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      "id": "d4224a78a619430998e43a7bfd858919"
+    }
+  ],
  "r2_buckets": [
   {
     "binding": "MY_BUCKET",

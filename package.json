@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@better-auth/prisma-adapter": "^1.6.9",
+    "@cloudflare/workers-oauth-provider": "1.4.0",
     "@cloudflare/workers-types": "^4.20250709.0",
     "@prisma/adapter-d1": "^6.11.1",
     "@prisma/client": "^6.11.1",
