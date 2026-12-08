@@ -47,8 +47,4 @@ export type Bindings = {
   PUBLIC_API_URL?: string;
   /** Origen del sitio (por defecto https://jandrea.art): enlaces de vista previa del blog. */
   SITE_URL?: string;
-  /** Clave de la API de Magnific (secreto): fotos referenciales de banco para el blog (src/blog/stock.ts). */
-  MAGNIFIC_API_KEY?: string;
-  /** Solo para pruebas locales: otra URL base de la API de Magnific (por defecto https://api.magnific.com). */
-  MAGNIFIC_API_BASE?: string;
 };

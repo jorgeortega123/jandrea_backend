@@ -61,7 +61,7 @@ export const STATIC_PAGES = [
 /**
  * Hosts de los que puede salir una foto: la tienda y su API (R2). Así un
  * artículo solo puede mostrar fotos guardadas por Jandrea: las propias y las
- * referenciales de banco importadas con importar_foto_stock (src/blog/stock.ts,
+ * referenciales de banco importadas con subir_foto_stock (src/blog/stock.ts,
  * que rechaza las generadas con IA), nunca enlaces directos a otros sitios.
  */
 export function allowedImageHosts(apiOrigin: string) {
@@ -221,7 +221,7 @@ export async function validateArticle(
     }
     if (!isAllowedImage(img.url, hosts))
       errors.push(
-        `La foto de la ${where} (${img.url.slice(0, 80)}) no es de la tienda. Solo se aceptan las URLs de buscar_fotos, buscar_productos o importar_foto_stock (una vista previa de Magnific hay que importarla primero).`
+        `La foto de la ${where} (${img.url.slice(0, 80)}) no es de la tienda. Solo se aceptan las URLs de buscar_fotos, buscar_productos o subir_foto_stock (una foto de Magnific hay que subirla primero).`
       );
     else if (isStockPhotoUrl(img.url)) {
       // Foto referencial de banco (Magnific): ambiente o contexto, nunca trabajo de Jandrea.
@@ -230,7 +230,7 @@ export async function validateArticle(
         errors.push("La portada es una foto referencial de banco: la portada tiene que ser una foto real de Jandrea (buscar_fotos o buscar_productos).");
       else if (!/referencial/i.test(img.caption || ""))
         errors.push(
-          `La foto de la línea ${img.line} es referencial (banco de imágenes): ponle el pie de foto que devolvió importar_foto_stock, p. ej. ![…](URL "Foto referencial · Autor / Magnific").`
+          `La foto de la línea ${img.line} es referencial (banco de imágenes): ponle el pie de foto que devolvió subir_foto_stock, p. ej. ![…](URL "Foto referencial · Autor / Magnific").`
         );
     }
     if (!img.alt || img.alt.length < 15) errors.push(`La foto de la ${where} necesita una descripción (alt) de al menos 15 caracteres.`);

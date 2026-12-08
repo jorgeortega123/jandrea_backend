@@ -115,7 +115,7 @@ const TOOLS = [
         incluir_referenciales: {
           type: "boolean",
           description:
-            "true para incluir también las fotos referenciales de banco ya importadas de Magnific (por defecto no). Solo si el dueño pidió fotos referenciales.",
+            "true para incluir también las fotos referenciales de Magnific ya subidas (por defecto no). Solo si el dueño pidió fotos referenciales.",
         },
       },
     },
@@ -140,7 +140,7 @@ const TOOLS = [
     name: "ver_fotos",
     title: "Ver fotos",
     description:
-      "Muestra hasta 6 fotos (miniaturas) para comprobar qué se ve antes de usarlas y describirlas. Sirve también para las vistas previas de buscar_fotos_stock.",
+      "Muestra hasta 6 fotos (miniaturas) para comprobar qué se ve antes de usarlas y describirlas. Sirve también para las vistas previas de Magnific (previewUrl).",
     inputSchema: {
       type: "object",
       properties: { urls: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 6 } },
@@ -149,41 +149,28 @@ const TOOLS = [
     annotations: READ_ONLY,
   },
   {
-    name: "buscar_fotos_stock",
-    title: "Buscar fotos referenciales (Magnific)",
+    name: "subir_foto_stock",
+    title: "Subir foto referencial de Magnific",
     description:
-      "Busca fotografías REALES en el banco de Magnific (antes Freepik). El filtro de Magnific que excluye las imágenes generadas con IA va siempre activo, y solo se buscan fotos (no vectores ni ilustraciones). Úsala solo cuando el dueño pida fotos referenciales o de stock. Devuelve id, título, autor, orientación y una vista previa: mírala con ver_fotos y, si sirve, impórtala con importar_foto_stock. La vista previa no se puede poner en un artículo.",
+      "Sube al blog una foto que descargaste con el conector de Magnific (stock_download) y devuelve su URL para el artículo y el pie de foto obligatorio. Solo fotografías reales: búscala con stock_search de Magnific con content_type = \"photo\" y ai_generated = \"excluded\", y pasa aquí el valor aiGenerated que muestra Magnific (tiene que ser false). Rechaza las imágenes de IA, los enlaces que no son de Magnific y las vistas previas. Úsala solo cuando el dueño pida fotos referenciales o de stock.",
     inputSchema: {
       type: "object",
       properties: {
-        consulta: {
-          type: "string",
-          description: "Qué se debe ver, en palabras concretas (ej. 'mesa de boda decorada', 'christmas tree living room').",
+        id_magnific: { type: "integer", description: "id de la foto en Magnific (stock_search / stock_get)." },
+        url: { type: "string", description: "Enlace que devolvió stock_download (caduca pronto: súbela enseguida). No la vista previa." },
+        generada_con_ia: {
+          type: "boolean",
+          description: "El valor aiGenerated de esta foto en Magnific (stock_search o stock_get). Solo se acepta false.",
         },
-        orientacion: { type: "string", enum: ["horizontal", "vertical", "cuadrada"] },
-        personas: { type: "string", enum: ["sin", "con"], description: "Opcional: 'sin' = sin personas; 'con' = con personas." },
-        pagina: { type: "integer", minimum: 1, maximum: 100, description: "Página de resultados (20 por página)." },
-      },
-      required: ["consulta"],
-    },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  },
-  {
-    name: "importar_foto_stock",
-    title: "Importar foto referencial (Magnific)",
-    description:
-      "Copia una foto de Magnific (id de buscar_fotos_stock) a la biblioteca del blog y devuelve su URL para el artículo y el pie de foto obligatorio. Antes revisa la ficha en Magnific y la RECHAZA si no es una fotografía o si está (o podría estar) generada con IA. Cada importación gasta una descarga de la cuenta del dueño: mira antes la vista previa con ver_fotos e importa solo las que vas a usar. Si ya estaba importada, la devuelve sin descargarla otra vez.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: { type: "integer", description: "id de la foto en buscar_fotos_stock." },
+        titulo: { type: "string", description: "Título de la foto en Magnific." },
+        autor: { type: "string", description: "Autor en Magnific (stock_get → author.name): va en el pie de foto." },
         descripcion: {
           type: "string",
           description: "Lo que se ve en la foto (alt), escrito después de verla con ver_fotos. 15 a 300 caracteres.",
         },
         etiquetas: { type: "array", items: { type: "string" }, description: "2-8 etiquetas del tema (ej. 'boda', 'mesa', 'navidad')." },
       },
-      required: ["id", "descripcion"],
+      required: ["id_magnific", "url", "generada_con_ia", "descripcion"],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
@@ -332,47 +319,30 @@ async function searchPhotos(t: ToolContext, args: Json): Promise<ToolResult> {
   return text(JSON.stringify({ total: scored.length, fotos: scored }, null, 1));
 }
 
-async function searchStockPhotos(t: ToolContext, args: Json): Promise<ToolResult> {
-  const query = String(args.consulta || "").trim().slice(0, 200);
-  if (query.length < 2) return text("Escribe qué se debe ver en la foto (consulta).", true);
-  try {
-    const r = await stock.searchStock(t.env, {
-      query,
-      orientation: args.orientacion as stock.StockSearch["orientation"],
-      people: args.personas as stock.StockSearch["people"],
-      page: Number(args.pagina) || 1,
-    });
-    if (!r.fotos.length) return text("Magnific no encontró fotografías reales con esas palabras. Prueba otras (también en inglés).");
-    const imported = await Promise.all(r.fotos.map((f) => store.getPhoto(t.env.DB, `foto_mg${f.id}`)));
-    const fotos = r.fotos.map((f, i) => (imported[i] ? { ...f, ya_importada: imported[i]!.url } : f));
-    return text(
-      `Solo fotografías, filtro "excluir IA" activo. Mira las vistas previas con ver_fotos e importa con importar_foto_stock las que vas a usar.\n${JSON.stringify(
-        { ...r, fotos },
-        null,
-        1
-      )}`
-    );
-  } catch (err) {
-    if (err instanceof stock.StockError) return text(err.message, true);
-    throw err;
-  }
-}
-
-async function importStockPhoto(t: ToolContext, args: Json): Promise<ToolResult> {
-  const id = Number(args.id);
-  if (!Number.isInteger(id) || id <= 0) return text("Pasa el id numérico de buscar_fotos_stock.", true);
+async function uploadStockPhoto(t: ToolContext, args: Json): Promise<ToolResult> {
+  const id = Number(args.id_magnific);
+  if (!Number.isInteger(id) || id <= 0) return text("Pasa id_magnific: el id numérico de la foto en Magnific.", true);
   const alt = String(args.descripcion || "").trim().replace(/\s+/g, " ").slice(0, 300);
   if (alt.length < 15) return text("Escribe lo que se ve en la foto (descripcion, mínimo 15 caracteres). Mírala antes con ver_fotos.", true);
+  const clean = (v: unknown, max: number) => String(v ?? "").trim().replace(/\s+/g, " ").slice(0, max) || null;
   const tags = (Array.isArray(args.etiquetas) ? args.etiquetas : [])
     .map((x) => fold(String(x)).trim())
     .filter(Boolean)
     .slice(0, 10);
   try {
-    const r = await stock.importStockPhoto(t.env, t.origin, { id, alt, tags });
+    const r = await stock.uploadStockPhoto(t.env, t.origin, {
+      id,
+      url: String(args.url || "").trim(),
+      aiGenerated: args.generada_con_ia,
+      title: clean(args.titulo, 200),
+      author: clean(args.autor, 80),
+      alt,
+      tags,
+    });
     const p = r.photo;
     return text(
       [
-        r.reused ? "Ya estaba en la biblioteca (no se gastó otra descarga)." : "Foto importada: Magnific confirma que es una fotografía real, no generada con IA.",
+        r.reused ? "Ya estaba en la biblioteca del blog (no se volvió a subir)." : "Foto subida a la biblioteca del blog.",
         `URL para el artículo: ${p.url}`,
         `Descripción guardada: ${p.alt}`,
         p.width && p.height ? `Tamaño: ${p.width} × ${p.height}` : "",
@@ -475,10 +445,8 @@ async function callTool(name: string, args: Json, t: ToolContext): Promise<ToolR
       }
       return { content };
     }
-    case "buscar_fotos_stock":
-      return searchStockPhotos(t, args);
-    case "importar_foto_stock":
-      return importStockPhoto(t, args);
+    case "subir_foto_stock":
+      return uploadStockPhoto(t, args);
     case "crear_borrador": {
       const r = await service.createArticle(t.env, args, { origin: t.origin, createdBy: "claude" });
       return resultText(r, t, "Borrador creado");
