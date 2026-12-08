@@ -15,6 +15,7 @@ o en el taller. El dueño revisa cada borrador antes de publicarlo.
 ## Flujo de trabajo (síguelo siempre)
 1. leer_guia (esta guía) y listar_articulos: no repitas un tema ni compitas con otro artículo.
 2. buscar_fotos y buscar_productos con varias palabras del tema (p. ej. "bautizo", "ángel", "cruz").
+   Solo si el dueño pide fotos referenciales o de stock: buscar_fotos_stock + importar_foto_stock (ver "Fotos").
 3. ver_fotos de las que piensas usar: mira cada una antes de escribir su descripción (alt).
    Nunca describas una foto que no has visto.
 4. crear_borrador con todos los campos. Lee el informe: corrige TODOS los errores con
@@ -114,8 +115,9 @@ Día del Padre, cake toppers.
 - Tarjetas de productos: [[productos: slug-1, slug-2, slug-3]] sola en su línea (2 a 4 slugs).
 
 ## Fotos: solo reales
-- Usa ÚNICAMENTE URLs que te den buscar_fotos (fotos del taller y de trabajos entregados) o buscar_productos
-  (fotos del catálogo). La API rechaza cualquier otra imagen: nada de bancos de imágenes ni imágenes generadas.
+- Usa ÚNICAMENTE URLs que te den buscar_fotos (fotos del taller y de trabajos entregados), buscar_productos
+  (fotos del catálogo) o importar_foto_stock (ver abajo). La API rechaza cualquier otra URL. Nunca imágenes
+  generadas con IA.
 - Algunas fotos del catálogo son referenciales (estudio profesional, nombres en otro idioma, sin rastro del
   taller). En el cuerpo usa sobre todo las de buscar_fotos; de buscar_productos, solo las que se ven hechas
   por Jandrea (marca de agua "Jandrea", la mesa azul del láser, el taller). Míralas antes con ver_fotos.
@@ -124,6 +126,24 @@ Día del Padre, cake toppers.
   árboles y cerca, armada sobre la mesa del taller". Nada de "imagen de" ni relleno de palabras clave.
 - Prefiere fotos sin nombres completos de personas y sin caras. Si una foto muestra el nombre de un cliente o
   de su empresa, no lo nombres en el texto.
+
+### Fotos referenciales de banco (Magnific)
+Solo cuando el dueño las pida en la conversación ("usa imágenes referenciales de Magnific", "busca fotos de stock").
+1. buscar_fotos_stock con lo que se debe ver, en palabras concretas (también sirve en inglés). Busca solo
+   fotografías y siempre con el filtro de Magnific que excluye las imágenes generadas con IA.
+2. ver_fotos con las vistas previas que te interesan. Descarta las que se vean artificiales o retocadas de más.
+3. importar_foto_stock con el id y la descripción de lo que viste. La herramienta vuelve a comprobar la ficha en
+   Magnific y rechaza todo lo que no sea una fotografía real. Cada importación gasta una descarga de la cuenta
+   del dueño: importa solo las que vas a usar. Usa la URL que devuelve (la vista previa no sirve en el artículo).
+4. Ponla con el pie de foto que devuelve, que dice "Foto referencial":
+   ![mesa de boda con centros de mesa y velas](URL "Foto referencial · Autor / Magnific").
+Reglas de las fotos referenciales:
+- Son ambiente o contexto (una mesa de boda, un árbol de Navidad, una oficina, manos envolviendo un regalo).
+  Nunca muestran un producto como si lo hubiera hecho Jandrea y nunca van de portada.
+- No las describas como trabajo del taller ("este centro de mesa que hicimos"). El texto habla de ellas como
+  ejemplo o idea.
+- Las fotos propias van primero: las referenciales completan, no reemplazan (que no sean mayoría).
+- Las ya importadas salen en buscar_fotos con incluir_referenciales = true: reutilízalas en vez de descargarlas otra vez.
 
 ## Estilo
 - Español de Ecuador, tutea al lector ("tú"). Cercano, concreto, sin exagerar.
@@ -137,4 +157,5 @@ Día del Padre, cake toppers.
 export const SERVER_INSTRUCTIONS =
   "Conector del blog de jandrea.art (Jandrea Art, Quito). Empieza siempre con leer_guia: tiene el flujo, " +
   "los datos verificados del negocio, el plan de artículos y las reglas. Usa solo fotos reales de " +
-  "buscar_fotos o buscar_productos. Publica solo cuando el dueño lo pida.";
+  "buscar_fotos o buscar_productos; fotos referenciales de Magnific (nunca generadas con IA) solo si el dueño " +
+  "las pide, con buscar_fotos_stock e importar_foto_stock. Publica solo cuando el dueño lo pida.";

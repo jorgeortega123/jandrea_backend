@@ -11,9 +11,10 @@ import * as store from "../blog/store";
 import * as service from "../blog/service";
 import { Report } from "../blog/validate";
 import { fold } from "../blog/markdown";
+import * as stock from "../blog/stock";
 import { GUIDE, SERVER_INSTRUCTIONS } from "./guide";
 
-const SERVER_INFO = { name: "jandrea-blog", title: "Blog de Jandrea Art", version: "1.0.0" };
+const SERVER_INFO = { name: "jandrea-blog", title: "Blog de Jandrea Art", version: "1.1.0" };
 const DEFAULT_PROTOCOL = "2025-06-18";
 
 type Json = Record<string, unknown>;
@@ -111,6 +112,11 @@ const TOOLS = [
       properties: {
         consulta: { type: "string", description: "Palabras a buscar en la descripción y etiquetas (ej. 'navidad casa', 'bautizo')." },
         limite: { type: "integer", minimum: 1, maximum: 150, description: "Máximo de resultados (por defecto 40)." },
+        incluir_referenciales: {
+          type: "boolean",
+          description:
+            "true para incluir también las fotos referenciales de banco ya importadas de Magnific (por defecto no). Solo si el dueño pidió fotos referenciales.",
+        },
       },
     },
     annotations: READ_ONLY,
@@ -133,13 +139,53 @@ const TOOLS = [
   {
     name: "ver_fotos",
     title: "Ver fotos",
-    description: "Muestra hasta 6 fotos (miniaturas) para comprobar qué se ve antes de usarlas y describirlas.",
+    description:
+      "Muestra hasta 6 fotos (miniaturas) para comprobar qué se ve antes de usarlas y describirlas. Sirve también para las vistas previas de buscar_fotos_stock.",
     inputSchema: {
       type: "object",
       properties: { urls: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 6 } },
       required: ["urls"],
     },
     annotations: READ_ONLY,
+  },
+  {
+    name: "buscar_fotos_stock",
+    title: "Buscar fotos referenciales (Magnific)",
+    description:
+      "Busca fotografías REALES en el banco de Magnific (antes Freepik). El filtro de Magnific que excluye las imágenes generadas con IA va siempre activo, y solo se buscan fotos (no vectores ni ilustraciones). Úsala solo cuando el dueño pida fotos referenciales o de stock. Devuelve id, título, autor, orientación y una vista previa: mírala con ver_fotos y, si sirve, impórtala con importar_foto_stock. La vista previa no se puede poner en un artículo.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        consulta: {
+          type: "string",
+          description: "Qué se debe ver, en palabras concretas (ej. 'mesa de boda decorada', 'christmas tree living room').",
+        },
+        orientacion: { type: "string", enum: ["horizontal", "vertical", "cuadrada"] },
+        personas: { type: "string", enum: ["sin", "con"], description: "Opcional: 'sin' = sin personas; 'con' = con personas." },
+        pagina: { type: "integer", minimum: 1, maximum: 100, description: "Página de resultados (20 por página)." },
+      },
+      required: ["consulta"],
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  {
+    name: "importar_foto_stock",
+    title: "Importar foto referencial (Magnific)",
+    description:
+      "Copia una foto de Magnific (id de buscar_fotos_stock) a la biblioteca del blog y devuelve su URL para el artículo y el pie de foto obligatorio. Antes revisa la ficha en Magnific y la RECHAZA si no es una fotografía o si está (o podría estar) generada con IA. Cada importación gasta una descarga de la cuenta del dueño: mira antes la vista previa con ver_fotos e importa solo las que vas a usar. Si ya estaba importada, la devuelve sin descargarla otra vez.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "integer", description: "id de la foto en buscar_fotos_stock." },
+        descripcion: {
+          type: "string",
+          description: "Lo que se ve en la foto (alt), escrito después de verla con ver_fotos. 15 a 300 caracteres.",
+        },
+        etiquetas: { type: "array", items: { type: "string" }, description: "2-8 etiquetas del tema (ej. 'boda', 'mesa', 'navidad')." },
+      },
+      required: ["id", "descripcion"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   {
     name: "crear_borrador",
@@ -260,7 +306,10 @@ async function searchProducts(t: ToolContext, args: Json): Promise<ToolResult> {
 async function searchPhotos(t: ToolContext, args: Json): Promise<ToolResult> {
   const q = fold(String(args.consulta || "")).split(/\s+/).filter((w) => w.length > 1);
   const limit = Math.min(Math.max(Number(args.limite) || 40, 1), 150);
-  const photos = await store.listPhotos(t.env.DB, { approvedOnly: true });
+  const withStock = args.incluir_referenciales === true;
+  const photos = (await store.listPhotos(t.env.DB, { approvedOnly: true })).filter(
+    (p) => withStock || !stock.isStockSource(p.source)
+  );
   const scored = photos
     .map((p) => {
       const hay = fold(`${p.alt} ${p.tags.join(" ")}`);
@@ -276,10 +325,68 @@ async function searchPhotos(t: ToolContext, args: Json): Promise<ToolResult> {
       descripcion: p.alt,
       etiquetas: p.tags,
       orientacion: p.width && p.height ? (p.width > p.height * 1.1 ? "horizontal" : p.height > p.width * 1.1 ? "vertical" : "cuadrada") : "desconocida",
+      ...(stock.isStockSource(p.source) ? { referencial: true } : {}),
       nota: p.notes || undefined,
     }));
   if (!scored.length) return text("No hay fotos con esas palabras. Prueba otra consulta o llama sin consulta para ver todas.");
   return text(JSON.stringify({ total: scored.length, fotos: scored }, null, 1));
+}
+
+async function searchStockPhotos(t: ToolContext, args: Json): Promise<ToolResult> {
+  const query = String(args.consulta || "").trim().slice(0, 200);
+  if (query.length < 2) return text("Escribe qué se debe ver en la foto (consulta).", true);
+  try {
+    const r = await stock.searchStock(t.env, {
+      query,
+      orientation: args.orientacion as stock.StockSearch["orientation"],
+      people: args.personas as stock.StockSearch["people"],
+      page: Number(args.pagina) || 1,
+    });
+    if (!r.fotos.length) return text("Magnific no encontró fotografías reales con esas palabras. Prueba otras (también en inglés).");
+    const imported = await Promise.all(r.fotos.map((f) => store.getPhoto(t.env.DB, `foto_mg${f.id}`)));
+    const fotos = r.fotos.map((f, i) => (imported[i] ? { ...f, ya_importada: imported[i]!.url } : f));
+    return text(
+      `Solo fotografías, filtro "excluir IA" activo. Mira las vistas previas con ver_fotos e importa con importar_foto_stock las que vas a usar.\n${JSON.stringify(
+        { ...r, fotos },
+        null,
+        1
+      )}`
+    );
+  } catch (err) {
+    if (err instanceof stock.StockError) return text(err.message, true);
+    throw err;
+  }
+}
+
+async function importStockPhoto(t: ToolContext, args: Json): Promise<ToolResult> {
+  const id = Number(args.id);
+  if (!Number.isInteger(id) || id <= 0) return text("Pasa el id numérico de buscar_fotos_stock.", true);
+  const alt = String(args.descripcion || "").trim().replace(/\s+/g, " ").slice(0, 300);
+  if (alt.length < 15) return text("Escribe lo que se ve en la foto (descripcion, mínimo 15 caracteres). Mírala antes con ver_fotos.", true);
+  const tags = (Array.isArray(args.etiquetas) ? args.etiquetas : [])
+    .map((x) => fold(String(x)).trim())
+    .filter(Boolean)
+    .slice(0, 10);
+  try {
+    const r = await stock.importStockPhoto(t.env, t.origin, { id, alt, tags });
+    const p = r.photo;
+    return text(
+      [
+        r.reused ? "Ya estaba en la biblioteca (no se gastó otra descarga)." : "Foto importada: Magnific confirma que es una fotografía real, no generada con IA.",
+        `URL para el artículo: ${p.url}`,
+        `Descripción guardada: ${p.alt}`,
+        p.width && p.height ? `Tamaño: ${p.width} × ${p.height}` : "",
+        `Pie de foto OBLIGATORIO: "${r.caption}"`,
+        `Úsala así, sola en su línea: ![${p.alt}](${p.url} "${r.caption}")`,
+        "Es una foto referencial: solo para ambiente o contexto, nunca de portada ni presentada como trabajo de Jandrea.",
+      ]
+        .filter(Boolean)
+        .join("\n")
+    );
+  } catch (err) {
+    if (err instanceof stock.StockError) return text(err.message, true);
+    throw err;
+  }
 }
 
 /** Miniatura en base64 para que Claude vea la foto. */
@@ -300,6 +407,18 @@ async function thumbnail(t: ToolContext, url: string): Promise<ToolContent> {
     if (res?.ok) {
       bytes = await res.arrayBuffer();
       mime = res.headers.get("Content-Type") || mime;
+    }
+  }
+  // Si el proxy falla (p. ej. vistas previas de Magnific): la imagen directa, si es pequeña.
+  if (!bytes && !m && /^https:\/\//.test(url)) {
+    const res = await fetch(url).catch(() => null);
+    const type = res?.ok ? res.headers.get("Content-Type") || "" : "";
+    if (res?.ok && type.startsWith("image/") && Number(res.headers.get("Content-Length") || 0) <= 1_500_000) {
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength <= 1_500_000) {
+        bytes = buf;
+        mime = type;
+      }
     }
   }
   // Solo en local (el proxy no llega a localhost): el original de R2.
@@ -356,6 +475,10 @@ async function callTool(name: string, args: Json, t: ToolContext): Promise<ToolR
       }
       return { content };
     }
+    case "buscar_fotos_stock":
+      return searchStockPhotos(t, args);
+    case "importar_foto_stock":
+      return importStockPhoto(t, args);
     case "crear_borrador": {
       const r = await service.createArticle(t.env, args, { origin: t.origin, createdBy: "claude" });
       return resultText(r, t, "Borrador creado");
